@@ -1,0 +1,16 @@
+{
+  "name": "raseed-sme-lending",
+  "version": "1.0.0",
+  "description": "Raseed – white-label SME loan origination, risk scoring and supply-chain finance platform for banks",
+  "main": "src/server.js",
+  "private": true,
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/server.js",
+    "seed": "node --disable-warning=ExperimentalWarning src/seed.js --reset",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js"
+  },
+  "engines": { "node": ">=22.5" },
+  "dependencies": {
+    "express": "^5.1.0"
+  }
+}

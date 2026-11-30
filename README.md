@@ -1,0 +1,110 @@
+# Raseed – SME Lending Platform
+
+Raseed is a white-label SME loan origination, risk-scoring and supply-chain finance platform. It plugs into partner banks: SMEs apply once and see pre-qualified offers from every bank. Banks keep full control of products, credit policy and the final decision.
+
+> Prototype / sandbox. All external data connectors (open banking, tax authority, credit bureau, e-invoicing, card acquirer) are deterministic mocks behind real interfaces. Bank and company names in the demo data are fictional; rename them in `src/seed.js`.
+
+## Quick start
+
+```bash
+npm install
+npm run seed      # creates data/raseed.db with demo banks, SMEs, anchors and a live pipeline
+npm start         # http://localhost:3000
+npm test          # 17 unit + end-to-end API tests
+```
+
+Requires Node.js ≥ 22.5 (uses the built-in `node:sqlite`). Its only runtime dependency is Express.
+
+### Demo accounts (password `demo1234`)
+
+| Role | Email | What to try |
+|---|---|---|
+| SME – strong | `khalid@alwadi.om` | Marketplace offers, live quote, instant (STP) approval, accept offer, offer letter |
+| SME – Majan supplier | `aisha@soharprecision.om` | Reverse factoring on anchor-confirmed invoices |
+| SME – young F&B | `maryam@dhofarfresh.om` | Connect VAT/trade data, merchant cash advance |
+| SME – weak | `salim@nizwabuild.om` | See how declines are explained |
+| Credit officer | `officer@gulfhorizon.bank` | Pipeline, credit review workspace, approve/counter/decline, disburse, repayments |
+| Bank admin | `admin@gulfhorizon.bank` | Products & policy configuration, create supply-chain programmes |
+| Islamic bank officer | `officer@alsahel.bank` | Shari'a-compliant structures, dealer finance programme |
+| Anchor corporate | `treasury@majanpetro.om` | Upload approved payables, confirm supplier invoices, onboard suppliers |
+| Platform admin | `admin@raseed.io` | Cross-bank overview, invoice registry, audit log |
+
+You can also register a new SME from the login page.
+
+## Product portfolio
+
+| Code | Product | Limit logic | Islamic structure |
+|---|---|---|---|
+| `INVOICE_FIN` | Invoice financing | Advance rate by buyer quality (Gov 90%, A 85%, …), capped at 25% of turnover × grade factor | Wakala / Murabaha |
+| `VAT_WC` | VAT-based working capital line | 10–25% of VAT-declared 12-month turnover by grade | Commodity Murabaha (Tawarruq) |
+| `REVERSE_FACTORING` | Supplier finance | Programme advance rate × anchor-confirmed invoices, within programme headroom | Wakala bil Istithmar |
+| `DEALER_FIN` | Dealer / distributor finance | 2 months of anchor purchases × grade factor | Murabaha |
+| `TERM_LOAN` | SME term loan | DSCR-based: PV of affordable instalment, capped at 50% of turnover | Diminishing Musharaka / Ijara |
+| `LPO_FIN` | Government contract & LPO financing | 40–70% of contract value by grade | Istisna'a / Murabaha |
+| `POS_MCA` | Merchant cash advance | 1.5 months of card settlements × grade factor | Murabaha, sales-linked |
+
+Each bank enables or disables products and sets its own amount and tenor ranges, spreads, fees and minimum grade.
+
+## Risk scorecard (RSC-1.0) – `src/scoring/engine.js`
+
+This is a pure, deterministic, unit-tested function. **It recommends; the bank decides.**
+
+| Block | Default weight | Factors |
+|---|---|---|
+| Cash flow behaviour | 30% | inflow volatility, net cash margin, returned cheques, liquidity buffer, trend |
+| Tax & turnover (VAT) | 20% | filing timeliness, YoY growth, VAT-vs-bank consistency |
+| Credit bureau | 20% | bureau score, max DPD, enquiries, leverage |
+| Trade & buyer quality | 15% | concentration, buyer rating, days-to-pay, dilution |
+| Business & owner profile | 10% | business age, sector risk, owner bureau, Riyada card |
+| Platform behaviour | 5% | repayment history on platform |
+
+Outputs:
+- Score (0–100) and grade (A–E).
+- Calibrated PD and product LGD, expected loss and risk-adjusted return.
+- Recommended limit with its basis.
+- Risk-based price: base rate + grade spread + product or programme spread.
+- Explainable reason codes.
+- Policy flags. **HARD** flags lead to a decline recommendation; **SOFT** flags lead to a referral.
+- Recommendation: APPROVE, REFER or DECLINE.
+
+For supply-chain products, the anchor's rating is blended into the score (60% SME / 40% anchor).
+
+Bank-configurable items: block weights, grade cut-offs, grade spreads, minimum bureau score, maximum DPD, maximum returned cheques, minimum DSCR, excluded sectors, buyer concentration, and the **straight-through auto-approval mandate** (grades and maximum amount).
+
+## Workflow
+
+```
+DRAFT → UNDER_REVIEW ──► APPROVED (offer) → OFFER_ACCEPTED → DISBURSED → CLOSED
+          │  ▲   └► DECLINED                  (or auto-APPROVED via STP)
+          ▼  │
+     INFO_REQUESTED          (SME can WITHDRAW before disbursement)
+```
+
+- **Consent-based data:** each source is connected with an explicit consent reference. Data is visible only to banks the SME applies to.
+- **Invoice registry:** every invoice is fingerprinted (normalised supplier, buyer, invoice number and amount). A fingerprint locked by one bank raises a `DUPLICATE_INVOICE` hard stop at any other bank. Re-keyed duplicates such as `DUP-001` vs `dup 001` are caught.
+- **Model governance:** a credit officer who overrides the model must give a justification. Every consent, score, decision, disbursement and repayment is written to the audit log.
+- **Facilities:** repayment schedules are generated per product (amortising, revolving, bullet, sales-split). The platform tracks repayments, DPD, overdue status and expected loss.
+
+## Architecture
+
+```
+public/            Vanilla-JS single-page app (SME, bank, anchor, admin portals) – no build step
+src/server.js      Express app + static hosting
+src/routes/api.js  REST API with role-based access (SME, BANK_OFFICER, BANK_ADMIN, ANCHOR, PLATFORM_ADMIN)
+src/services/
+  lending.js       Applications, decisions, offers, registry, facilities, eligibility, dashboards
+  integrations.js  Mock connectors (swap for real adapters)
+  documents.js     Offer letter generation
+src/scoring/
+  engine.js        Risk scorecard, limits, pricing, flags
+  products.js      Product catalogue + default bank configuration
+src/db.js          SQLite schema (node:sqlite)
+test/              node:test unit + API tests
+```
+
+### Path to production
+1. Replace each mock in `integrations.js` with a real adapter: open-banking AISP, tax-authority API, credit bureau, e-invoicing, card acquirer.
+2. Add bank connectors for core banking, LOS and disbursement, using webhooks or an ESB.
+3. Move to PostgreSQL. Add SSO/OIDC for bank users, MFA, field-level encryption and in-country hosting.
+4. Calibrate the scorecard on pilot performance data, then move to a statistical (v2) model with monitoring.
+5. Add KYB/AML screening, document upload/OCR, e-signature, and Shari'a board sign-off on Islamic structures.
