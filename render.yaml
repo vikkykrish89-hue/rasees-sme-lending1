@@ -1,0 +1,15 @@
+# One-click deploy on Render (https://render.com) – free web service.
+# The demo database is created automatically on first start and resets whenever the service restarts.
+services:
+  - type: web
+    name: raseed-sme-lending
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: 22.12.0
+      - key: RASEED_SECRET
+        generateValue: true
