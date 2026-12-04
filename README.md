@@ -13,7 +13,7 @@ npm start         # http://localhost:3000
 npm test          # 17 unit + end-to-end API tests
 ```
 
-Requires Node.js ≥ 22.5 (uses the built-in `node:sqlite`). Its only runtime dependency is Express.
+Requires Node.js ≥ 22.13 (uses the built-in `node:sqlite`). Its only runtime dependency is Express.
 
 ### Demo accounts (password `demo1234`)
 
