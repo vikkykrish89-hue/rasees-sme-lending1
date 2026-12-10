@@ -183,7 +183,14 @@ function open(file) {
   db.exec('PRAGMA foreign_keys = ON;');
   if (file !== ':memory:') db.exec('PRAGMA journal_mode = WAL;');
   db.exec(SCHEMA);
+  migrate();
   return db;
+}
+
+/** Additive migrations for databases created by earlier versions. */
+function migrate() {
+  const cols = db.prepare('PRAGMA table_info(applications)').all().map((c) => c.name);
+  if (!cols.includes('ai_memo')) db.exec('ALTER TABLE applications ADD COLUMN ai_memo TEXT');
 }
 
 function conn() {

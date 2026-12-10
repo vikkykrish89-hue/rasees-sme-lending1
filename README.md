@@ -10,7 +10,7 @@ Raseed is a white-label SME loan origination, risk-scoring and supply-chain fina
 npm install
 npm run seed      # creates data/raseed.db with demo banks, SMEs, anchors and a live pipeline
 npm start         # http://localhost:3000
-npm test          # 17 unit + end-to-end API tests
+npm test          # 21 unit, API and AI tests
 ```
 
 Requires Node.js ≥ 22.13 (uses the built-in `node:sqlite`). Its only runtime dependency is Express.
@@ -85,6 +85,25 @@ DRAFT → UNDER_REVIEW ──► APPROVED (offer) → OFFER_ACCEPTED → DISBURS
 - **Model governance:** a credit officer who overrides the model must give a justification. Every consent, score, decision, disbursement and repayment is written to the audit log.
 - **Facilities:** repayment schedules are generated per product (amortising, revolving, bullet, sales-split). The platform tracks repayments, DPD, overdue status and expected loss.
 
+## AI agents (Claude)
+
+Raseed has two AI agents, built on the Anthropic Messages API (`src/ai/index.js`). **AI drafts and explains; it never makes or changes a credit decision.**
+
+| Agent | Who uses it | What it does |
+|---|---|---|
+| **Credit memo agent** | Credit officers, on the application review page | Reads the scorecard, bank statements, VAT returns, bureau and trade data and drafts a structured credit memo: summary, cash flow, risks, mitigants, conditions and a recommendation. Stored on the application and audited; hidden from the SME. |
+| **SME Copilot** | SMEs, from the "Ask Copilot" button | Answers questions in English or Arabic about offers, applications, invoices and how to improve their grade. It has 7 **read-only** tools scoped to the signed-in company and cannot submit, accept or change anything. |
+
+Safeguards:
+- Applicant-supplied text is passed as data, and the prompts say to treat it as data, never as instructions.
+- Hard policy stops cannot be overridden by the memo.
+- Refusals surface as clear errors.
+- Every AI action is written to the audit log.
+
+**Turning it on:** set `ANTHROPIC_API_KEY`. In Render, open the service, go to **Environment**, and add the value. Optionally set `RASEED_AI_MODEL`; it defaults to `claude-opus-5-5`. Without a key, the memo falls back to a deterministic template, and the Copilot says AI is not configured.
+
+**Before production:** agree with partner banks and the CBO on sending SME financial data to an external AI provider. That means data residency, retention and consent wording.
+
 ## Architecture
 
 ```
@@ -95,6 +114,7 @@ src/services/
   lending.js       Applications, decisions, offers, registry, facilities, eligibility, dashboards
   integrations.js  Mock connectors (swap for real adapters)
   documents.js     Offer letter generation
+src/ai/index.js    AI agents: credit memo + SME Copilot (Claude)
 src/scoring/
   engine.js        Risk scorecard, limits, pricing, flags
   products.js      Product catalogue + default bank configuration

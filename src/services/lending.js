@@ -567,8 +567,9 @@ function getApplication(id) {
     scoring: db.parse(a.score_json),
     offer: db.parse(a.offer_json),
     decision: db.parse(a.decision_json),
+    aiMemo: db.parse(a.ai_memo),
     facility: fac,
-    score_json: undefined, offer_json: undefined, decision_json: undefined,
+    score_json: undefined, offer_json: undefined, decision_json: undefined, ai_memo: undefined,
   };
 }
 

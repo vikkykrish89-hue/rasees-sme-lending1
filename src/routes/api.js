@@ -7,6 +7,8 @@ const { PRODUCTS, BY_CODE, DATA_SOURCES, deepMerge } = require('../scoring/produ
 const { SECTORS, MODEL_VERSION } = require('../scoring/engine');
 const integrations = require('../services/integrations');
 const { offerLetterHtml } = require('../services/documents');
+const ai = require('../ai');
+const Anthropic = require('@anthropic-ai/sdk');
 
 const router = express.Router();
 const { authenticate, requireRole } = auth;
@@ -56,7 +58,7 @@ router.post('/auth/register', wrap((req) => {
   return { token: auth.sign({ uid: user.id }), user: auth.publicUser(user) };
 }));
 
-router.get('/meta', (req, res) => res.json({ products: PRODUCTS, dataSources: DATA_SOURCES, sectors: SECTORS, modelVersion: MODEL_VERSION }));
+router.get('/meta', (req, res) => res.json({ products: PRODUCTS, dataSources: DATA_SOURCES, sectors: SECTORS, modelVersion: MODEL_VERSION, aiEnabled: ai.isEnabled() }));
 
 router.get('/banks', wrap(() => L.listBanks().map((b) => ({
   id: b.id, name: b.name, shortName: b.short_name, color: b.color, isIslamic: !!b.is_islamic, baseRate: b.base_rate,
@@ -107,9 +109,9 @@ function canSee(user, app) {
 }
 function smeSafe(app) {
   // SMEs see their grade, offer and decision – not internal flags/PD/model internals
-  if (!app.scoring) return app;
+  if (!app.scoring) return { ...app, aiMemo: undefined };
   const { grade, score, limit, reasons } = app.scoring;
-  return { ...app, scoring: { grade, score, limit: { recommended: limit.recommended }, reasons: { positive: reasons.positive, negative: reasons.negative.slice(0, 3) } }, recommendation: undefined };
+  return { ...app, scoring: { grade, score, limit: { recommended: limit.recommended }, reasons: { positive: reasons.positive, negative: reasons.negative.slice(0, 3) } }, recommendation: undefined, aiMemo: undefined };
 }
 
 router.get('/applications', wrap((req) => {
@@ -146,6 +148,52 @@ router.post('/applications/:id/withdraw', sme, wrap((req) => smeSafe(L.withdraw(
 router.post('/applications/:id/decision', requireRole('BANK_OFFICER', 'BANK_ADMIN'), wrap((req) => L.decide(req.user, Number(req.params.id), req.body || {})));
 router.post('/applications/:id/rescore', requireRole('BANK_OFFICER', 'BANK_ADMIN', 'PLATFORM_ADMIN'), wrap((req) => L.rescore(req.user, Number(req.params.id))));
 router.post('/applications/:id/disburse', requireRole('BANK_OFFICER', 'BANK_ADMIN'), wrap((req) => L.disburse(req.user, Number(req.params.id))));
+
+// ---------- AI agents
+const aiWrap = (fn) => async (req, res, next) => {
+  try { res.json(await fn(req, res)); } catch (e) {
+    if (e instanceof Anthropic.APIError) {
+      console.error('AI error', e.status, e.message);
+      return next(Object.assign(new Error(e.status === 429 ? 'The AI service is busy. Please try again in a minute.' : 'The AI service is unavailable right now. Please try again later.'), { status: 503 }));
+    }
+    next(e);
+  }
+};
+router.post('/applications/:id/ai-memo', requireRole('BANK_OFFICER', 'BANK_ADMIN'), aiWrap(async (req) => {
+  const app = L.getApplication(Number(req.params.id));
+  if (!canSee(req.user, app)) throw L.notFound('Application');
+  if (!app.scoring) throw L.bad('Application has not been scored');
+  const memo = await ai.draftCreditMemo({ app, data: L.loadData(app.company_id), company: L.getCompany(app.company_id) });
+  const stored = { markdown: memo.markdown, generatedBy: memo.generatedBy, model: memo.model, at: new Date().toISOString(), by: req.user.name, scoreAtDraft: app.scoring.score };
+  db.run("UPDATE applications SET ai_memo = ? WHERE id = ?", JSON.stringify(stored), app.id);
+  db.audit({ user: req.user, action: 'AI_MEMO_DRAFTED', entity: 'application', entityId: app.id, details: { generatedBy: memo.generatedBy, model: memo.model, usage: memo.usage } });
+  return stored;
+}));
+router.post('/sme/copilot', sme, aiWrap(async (req) => {
+  const raw = Array.isArray((req.body || {}).messages) ? req.body.messages : [];
+  const history = raw.slice(-20)
+    .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
+    .map((m) => ({ role: m.role, content: m.content.slice(0, 2000) }));
+  while (history.length && history[0].role !== 'user') history.shift();
+  if (!history.length || history[history.length - 1].role !== 'user') throw L.bad('Send a question');
+  const cid = req.user.company_id;
+  const ctx = {
+    company: () => L.getCompany(cid),
+    offers: () => L.eligibility(cid),
+    applications: () => L.listApplications({ companyId: cid }).map((a) => ({ ref: a.ref, product: a.productName, bank: a.bank_name, amount: a.amount, tenorMonths: a.tenor_months, grade: a.grade, status: a.status, updated: a.updated_at })),
+    application: (ref) => {
+      const row = db.one('SELECT id FROM applications WHERE ref = ? AND company_id = ?', String(ref || ''), cid);
+      if (!row) return { error: `No application ${ref} for this company` };
+      const a = smeSafe(L.getApplication(row.id));
+      return { ref: a.ref, product: a.product.name, bank: a.bank_name, amount: a.amount, tenorMonths: a.tenor_months, status: a.status, offer: a.offer, decisionComment: a.decision ? a.decision.comment : null, grade: a.scoring && a.scoring.grade, reasons: a.scoring && a.scoring.reasons };
+    },
+    invoices: () => L.listInvoices('supplier_company_id = ?', cid).map((i) => ({ invoiceNo: i.invoice_no, buyer: i.buyer_name, amount: i.amount, due: i.due_date, status: i.status, confirmedByBuyer: !!i.confirmed_by_buyer })),
+    sources: () => L.listSources(cid).map((s) => ({ source: s.label, status: s.status })),
+  };
+  const out = await ai.copilotReply({ history, ctx });
+  db.audit({ user: req.user, action: 'AI_COPILOT_ANSWERED', entity: 'company', entityId: cid, details: { generatedBy: out.generatedBy, toolsUsed: out.toolsUsed } });
+  return { reply: out.reply, toolsUsed: out.toolsUsed, generatedBy: out.generatedBy };
+}));
 
 // ---------- bank
 const bankRole = requireRole('BANK_OFFICER', 'BANK_ADMIN');

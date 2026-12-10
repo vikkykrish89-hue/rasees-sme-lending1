@@ -9,8 +9,11 @@
     "seed": "node --disable-warning=ExperimentalWarning src/seed.js --reset",
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js"
   },
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0",
     "express": "^5.1.0"
   }
 }

@@ -13,3 +13,5 @@ services:
         value: 22.14.0
       - key: RASEED_SECRET
         generateValue: true
+      - key: ANTHROPIC_API_KEY   # enables the AI agents; set its value in the Render dashboard
+        sync: false

@@ -5,6 +5,21 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+/** Minimal, safe markdown for AI text: escapes first, then ## headings, bullets, **bold**. */
+function mdToHtml(src) {
+  const inline = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+  let out = '', list = false;
+  for (const raw of String(src || '').split('\n')) {
+    const line = raw.trim();
+    const li = line.match(/^[-*] (.*)$/);
+    if (li) { if (!list) { out += '<ul class="md">'; list = true; } out += `<li>${inline(li[1])}</li>`; continue; }
+    if (list) { out += '</ul>'; list = false; }
+    const h = line.match(/^#{1,4} (.*)$/);
+    if (h) out += `<h4 class="md-h">${inline(h[1])}</h4>`;
+    else if (line) out += `<p>${inline(line)}</p>`;
+  }
+  return out + (list ? '</ul>' : '');
+}
 const omr = (x, d = 0) => (x === null || x === undefined || Number.isNaN(x)) ? '—' : 'OMR ' + Number(x).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
 const compact = (x) => { x = Number(x) || 0; return x >= 1e6 ? (x / 1e6).toFixed(2) + 'M' : x >= 1e3 ? (x / 1e3).toFixed(x >= 1e5 ? 0 : 1) + 'k' : String(Math.round(x)); };
 const pct = (x, d = 0) => (x === null || x === undefined) ? '—' : (x * 100).toFixed(d) + '%';
@@ -128,7 +143,7 @@ function bindRows(el, rows, fn) { $$('tr[data-row]', el).forEach((tr) => tr.addE
 
 // ============================================================ auth & shell
 function logout() {
-  state.token = null; state.me = null;
+  state.token = null; state.me = null; state.copilot = null;
   try { localStorage.removeItem('raseed.token'); } catch { /* ignore */ }
   location.hash = '#/login';
 }
@@ -165,10 +180,47 @@ function shell(contentHtml) {
       <div class="who"><div class="meta" style="text-align:right"><div style="font-weight:600">${esc(user.name)}</div><small>${esc(user.email)}</small></div>
       <div class="avatar">${esc(initials(user.name))}</div><button class="btn ghost sm" id="logout">Sign out</button></div></div>
       <div class="content" id="view">${contentHtml}</div></div></div>`;
+  if (user.role === 'SME') mountCopilot();
   $('#logout').onclick = logout;
   $('#menu').onclick = () => $('.shell').classList.toggle('nav-open');
   $$('.nav a').forEach((a) => a.addEventListener('click', () => $('.shell').classList.remove('nav-open')));
   return $('#view');
+}
+
+// ============================================================ SME Copilot (AI agent)
+const SUGGESTIONS = ['What is the most I can borrow right now?', 'Why is my limit lower than I asked for?', 'What should I do to improve my grade?', 'Which of my invoices can I finance?'];
+function mountCopilot() {
+  state.copilot = state.copilot || { open: false, history: [], busy: false };
+  const root = document.createElement('div');
+  root.id = 'copilot';
+  $('.shell').appendChild(root);
+  const draw = () => {
+    const c = state.copilot;
+    root.innerHTML = c.open ? `<section class="cp-panel" role="dialog" aria-label="Raseed Copilot">
+      <header><div><b>Raseed Copilot</b> <span class="ai-tag">AI</span><br><small>Answers from your own data. Indicative only; banks decide.</small></div><button class="x" id="cpclose" aria-label="Close">×</button></header>
+      <div class="cp-log" id="cplog">${c.history.length ? c.history.map((m) => `<div class="cp-msg ${m.role}">${m.role === 'assistant' ? mdToHtml(m.content) : esc(m.content)}</div>`).join('') : `<p class="muted">Ask about your offers, applications, invoices or how to improve your grade. You can write in English or Arabic.</p><div class="cp-sugg">${SUGGESTIONS.map((q) => `<button type="button" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>`}
+      ${c.busy ? '<div class="cp-msg assistant"><span class="dots">Checking your data</span></div>' : ''}</div>
+      <form id="cpform"><input id="cpin" maxlength="1000" placeholder="Ask Copilot…" autocomplete="off" ${c.busy ? 'disabled' : ''}><button class="btn sm accent" ${c.busy ? 'disabled' : ''}>Send</button></form></section>`
+      : `<button class="cp-fab" id="cpopen"><span class="ai-tag">AI</span> Ask Copilot</button>`;
+    const log = $('#cplog', root); if (log) log.scrollTop = log.scrollHeight;
+    const on = (sel, ev, fn) => { const el = $(sel, root); if (el) el.addEventListener(ev, fn); };
+    on('#cpopen', 'click', () => { c.open = true; draw(); const i = $('#cpin', root); if (i) i.focus(); });
+    on('#cpclose', 'click', () => { c.open = false; draw(); });
+    $$('[data-q]', root).forEach((b) => b.addEventListener('click', () => ask(b.dataset.q)));
+    on('#cpform', 'submit', (e) => { e.preventDefault(); const q = $('#cpin', root).value.trim(); if (q) ask(q); });
+    const i = $('#cpin', root); if (i && c.open && !c.busy) i.focus();
+  };
+  const ask = async (q) => {
+    const c = state.copilot;
+    if (c.busy) return;
+    c.history.push({ role: 'user', content: q }); c.busy = true; draw();
+    try {
+      const r = await POST('/sme/copilot', { messages: c.history });
+      c.history.push({ role: 'assistant', content: r.reply });
+    } catch (e) { c.history.push({ role: 'assistant', content: `Sorry – ${e.message}` }); }
+    c.busy = false; draw();
+  };
+  draw();
 }
 
 // ============================================================ login / register
@@ -654,6 +706,9 @@ async function viewReview(id) {
         <p class="hint" style="margin-top:10px">Limit basis: ${esc(s.limit.basis)}. Pricing: base ${s.pricing.baseRate}% + grade ${s.pricing.gradeSpread}% + product/programme ${s.pricing.productSpread}%. Model ${esc(s.modelVersion)}, scored ${dt(s.scoredAt)}.</p>
         ${s.anchorUplift ? `<div class="alert blue" style="margin-top:8px">Anchor uplift: SME standalone score ${s.anchorUplift.smeScore} blended with anchor (${esc(s.anchorUplift.anchorRating)}) score ${s.anchorUplift.anchorScore} → ${s.anchorUplift.blended}</div>` : ''}</div>
       ${hard.length || soft.length ? `<div class="card"><h2>Policy flags</h2>${hard.map((f) => `<div class="alert red" style="margin-bottom:6px"><b>HARD STOP · ${esc(f.code)}</b> – ${esc(f.message)}</div>`).join('')}${soft.map((f) => `<div class="alert amber" style="margin-bottom:6px"><b>REFER · ${esc(f.code)}</b> – ${esc(f.message)}</div>`).join('')}</div>` : '<div class="alert green">No policy flags raised.</div>'}
+      <div class="card ai-card" id="aimemo"><div class="card-head"><h2><span class="ai-tag">AI</span> Credit memo</h2>
+        ${state.me.bank ? `<button class="btn sm ${a.aiMemo ? 'ghost' : 'accent'}" id="draftmemo">${a.aiMemo ? 'Redraft' : 'Draft with AI'}</button>` : ''}</div>
+        <div id="memobody">${a.aiMemo ? `<div class="md-body">${mdToHtml(a.aiMemo.markdown)}</div><p class="hint">${a.aiMemo.generatedBy === 'ai' ? `Drafted by ${esc(a.aiMemo.model || 'Claude')}` : 'Template memo'} for ${esc(a.aiMemo.by)} on ${dt(a.aiMemo.at)}${a.aiMemo.scoreAtDraft !== s.score ? ' · <b>score has changed since this draft – redraft</b>' : ''}. Review before relying on it; the decision is yours.</p>` : `<p class="muted">An AI agent reads the scorecard, bank statements, VAT returns, bureau and trade data and drafts a credit memo with risks, mitigants and a recommendation for your review.${state.meta.aiEnabled ? '' : ' AI is not configured on this server, so a template memo will be produced.'}</p>`}</div></div>
       <div class="grid g2"><div class="card"><h2>Key risk drivers</h2>${s.reasons.negative.map((r) => `<div class="reason"><span class="dot" style="background:var(--danger)"></span><div>${esc(r.message)}<br><small>${esc(r.block)} · ${esc(r.value)}</small></div></div>`).join('') || empty('None')}</div>
         <div class="card"><h2>Key strengths</h2>${s.reasons.positive.map((r) => `<div class="reason"><span class="dot" style="background:var(--accent)"></span><div>${esc(r.message)}<br><small>${esc(r.block)} · ${esc(r.value)}</small></div></div>`).join('') || empty('None')}</div></div>
       <div class="card"><h2>Scorecard breakdown</h2>${s.blocks.map((b, i) => `<div style="margin-bottom:10px"><div class="hbar-row" style="margin-bottom:4px;cursor:pointer" data-blk="${i}"><span><b>${esc(b.label)}</b><br><small>weight ${pct(b.weight)}${b.available ? '' : ' · no data'}</small></span><div class="bar"><i style="width:${b.score}%;background:${scoreColor(b.score)}"></i></div><span class="num"><b>${b.score}</b> ▾</span></div>
@@ -692,6 +747,13 @@ async function viewReview(id) {
   };
   drawData();
   const lt = $('#letter', v); if (lt) lt.onclick = () => openOfferLetter(a.id);
+  const dm = $('#draftmemo', v);
+  if (dm) dm.onclick = async () => {
+    dm.disabled = true; dm.textContent = 'Drafting…';
+    $('#memobody', v).innerHTML = '<div class="spinner"></div><p class="muted" style="text-align:center">The AI agent is reading the file. This can take up to a minute.</p>';
+    try { await POST(`/applications/${a.id}/ai-memo`); toast('Credit memo drafted'); render(); }
+    catch (e) { toast(e.message, true); render(); }
+  };
   const df = $('#df', v);
   if (df) {
     const sync = () => { $('#terms', v).style.display = ['APPROVE', 'COUNTER'].includes(df.action.value) ? '' : 'none'; df.amount.disabled = df.action.value === 'APPROVE'; if (df.action.value === 'APPROVE') df.amount.value = a.amount; };
