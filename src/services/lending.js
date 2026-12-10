@@ -118,7 +118,7 @@ function fingerprint({ supplierCr, buyerCr, buyerName, invoiceNo, amount }) {
     .digest('hex');
 }
 
-function createInvoice(user, { supplierCompanyId, buyerName, buyerCr, buyerRating, invoiceNo, amount, issueDate, dueDate, source = 'SME', confirmed = false }) {
+function createInvoice(user, { supplierCompanyId, buyerName, buyerCr, buyerRating, invoiceNo, amount, issueDate, dueDate, source = 'SME', confirmed = false, einvoiceUuid = null }) {
   const supplier = getCompany(supplierCompanyId);
   if (!buyerName || !invoiceNo) throw bad('Buyer name and invoice number are required');
   amount = Number(amount);
@@ -134,6 +134,11 @@ function createInvoice(user, { supplierCompanyId, buyerName, buyerCr, buyerRatin
     supplier.id, buyer ? buyer.id : null, buyerName, buyerCr || null, rating, invoiceNo, amount, issueDate, dueDate,
     confirmed ? 'CONFIRMED' : 'OPEN', confirmed ? 1 : 0, source, fp
   );
+  const uuid = String(einvoiceUuid || '').trim().toLowerCase();
+  if (uuid) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(uuid)) throw bad('E-invoice UUID must be 36 characters (8-4-4-4-12)');
+    db.run('UPDATE invoices SET einvoice_uuid = ? WHERE id = ?', uuid, r.lastInsertRowid);
+  }
   db.audit({ user, action: 'INVOICE_CREATED', entity: 'invoice', entityId: r.lastInsertRowid, details: { invoiceNo, amount, source } });
   return getInvoice(r.lastInsertRowid);
 }

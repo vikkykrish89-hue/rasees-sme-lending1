@@ -157,8 +157,8 @@ const NAV = {
   SME: [['#/sme', 'Overview', '◧'], ['#/sme/marketplace', 'Financing offers', '◎'], ['#/sme/applications', 'My applications', '☰'], ['#/sme/invoices', 'Invoices', '▤'], ['#/sme/data', 'Data connections', '⇄'], ['#/sme/facilities', 'My facilities', '◫']],
   BANK_OFFICER: [['#/bank', 'Portfolio dashboard', '◧'], ['#/bank/pipeline', 'Credit pipeline', '☰'], ['#/bank/facilities', 'Facilities', '◫'], ['#/bank/programs', 'Supply-chain programmes', '⛓']],
   BANK_ADMIN: [['#/bank', 'Portfolio dashboard', '◧'], ['#/bank/pipeline', 'Credit pipeline', '☰'], ['#/bank/facilities', 'Facilities', '◫'], ['#/bank/programs', 'Supply-chain programmes', '⛓'], ['#/bank/config', 'Products & policy', '⚙']],
-  ANCHOR: [['#/anchor', 'Programme overview', '◧'], ['#/anchor/invoices', 'Supplier invoices', '▤']],
-  PLATFORM_ADMIN: [['#/admin', 'Platform overview', '◧'], ['#/admin/pipeline', 'All applications', '☰'], ['#/admin/registry', 'Invoice registry', '▤'], ['#/admin/audit', 'Audit log', '⌕']],
+  ANCHOR: [['#/anchor', 'Programme overview', '◧'], ['#/anchor/invoices', 'Supplier invoices', '▤'], ['#/anchor/erp', 'ERP sync (SAP / CSV)', '⇄']],
+  PLATFORM_ADMIN: [['#/admin', 'Platform overview', '◧'], ['#/admin/pipeline', 'All applications', '☰'], ['#/admin/registry', 'Invoice registry', '▤'], ['#/admin/leads', 'Sales leads', '☏'], ['#/admin/audit', 'Audit log', '⌕']],
 };
 const ROLE_LABEL = { SME: 'SME customer', BANK_OFFICER: 'Credit officer', BANK_ADMIN: 'Bank administrator', ANCHOR: 'Anchor corporate', PLATFORM_ADMIN: 'Platform admin' };
 const HOME = { SME: '#/sme', BANK_OFFICER: '#/bank', BANK_ADMIN: '#/bank', ANCHOR: '#/anchor', PLATFORM_ADMIN: '#/admin' };
@@ -187,40 +187,74 @@ function shell(contentHtml) {
   return $('#view');
 }
 
-// ============================================================ SME Copilot (AI agent)
-const SUGGESTIONS = ['What is the most I can borrow right now?', 'Why is my limit lower than I asked for?', 'What should I do to improve my grade?', 'Which of my invoices can I finance?'];
-function mountCopilot() {
-  state.copilot = state.copilot || { open: false, history: [], busy: false };
+// ============================================================ chat widget (SME Copilot, Sales agent)
+function chatWidget({ key, host, fab, title, subtitle, intro, suggestions, endpoint, afterReply }) {
+  state[key] = state[key] || { open: false, history: [], busy: false };
+  const c = state[key];
   const root = document.createElement('div');
-  root.id = 'copilot';
-  $('.shell').appendChild(root);
+  host.appendChild(root);
   const draw = () => {
-    const c = state.copilot;
-    root.innerHTML = c.open ? `<section class="cp-panel" role="dialog" aria-label="Raseed Copilot">
-      <header><div><b>Raseed Copilot</b> <span class="ai-tag">AI</span><br><small>Answers from your own data. Indicative only; banks decide.</small></div><button class="x" id="cpclose" aria-label="Close">×</button></header>
-      <div class="cp-log" id="cplog">${c.history.length ? c.history.map((m) => `<div class="cp-msg ${m.role}">${m.role === 'assistant' ? mdToHtml(m.content) : esc(m.content)}</div>`).join('') : `<p class="muted">Ask about your offers, applications, invoices or how to improve your grade. You can write in English or Arabic.</p><div class="cp-sugg">${SUGGESTIONS.map((q) => `<button type="button" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>`}
-      ${c.busy ? '<div class="cp-msg assistant"><span class="dots">Checking your data</span></div>' : ''}</div>
-      <form id="cpform"><input id="cpin" maxlength="1000" placeholder="Ask Copilot…" autocomplete="off" ${c.busy ? 'disabled' : ''}><button class="btn sm accent" ${c.busy ? 'disabled' : ''}>Send</button></form></section>`
-      : `<button class="cp-fab" id="cpopen"><span class="ai-tag">AI</span> Ask Copilot</button>`;
-    const log = $('#cplog', root); if (log) log.scrollTop = log.scrollHeight;
-    const on = (sel, ev, fn) => { const el = $(sel, root); if (el) el.addEventListener(ev, fn); };
-    on('#cpopen', 'click', () => { c.open = true; draw(); const i = $('#cpin', root); if (i) i.focus(); });
-    on('#cpclose', 'click', () => { c.open = false; draw(); });
-    $$('[data-q]', root).forEach((b) => b.addEventListener('click', () => ask(b.dataset.q)));
-    on('#cpform', 'submit', (e) => { e.preventDefault(); const q = $('#cpin', root).value.trim(); if (q) ask(q); });
-    const i = $('#cpin', root); if (i && c.open && !c.busy) i.focus();
+    root.innerHTML = c.open ? `<section class="cp-panel" role="dialog" aria-label="${esc(title)}">
+      <header><div><b>${esc(title)}</b> <span class="ai-tag">AI</span><br><small>${esc(subtitle)}</small></div><button class="x" data-close aria-label="Close">×</button></header>
+      <div class="cp-log">${c.history.length ? c.history.map((m) => `<div class="cp-msg ${m.role}">${m.role === 'assistant' ? mdToHtml(m.content) : esc(m.content)}</div>`).join('') : `<p class="muted">${esc(intro)}</p><div class="cp-sugg">${suggestions.map((q) => `<button type="button" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>`}
+      ${c.busy ? '<div class="cp-msg assistant"><span class="dots">Thinking</span></div>' : ''}<div class="cp-extra"></div></div>
+      <form><input maxlength="1000" placeholder="Type a message…" autocomplete="off" aria-label="Message" ${c.busy ? 'disabled' : ''}><button class="btn sm accent" ${c.busy ? 'disabled' : ''}>Send</button></form></section>`
+      : `<button class="cp-fab"><span class="ai-tag">AI</span> ${esc(fab)}</button>`;
+    const log = $('.cp-log', root); if (log) log.scrollTop = log.scrollHeight;
+    const fabBtn = $('.cp-fab', root); if (fabBtn) fabBtn.onclick = () => { c.open = true; draw(); };
+    const close = $('[data-close]', root); if (close) close.onclick = () => { c.open = false; draw(); };
+    $$('[data-q]', root).forEach((b) => (b.onclick = () => ask(b.dataset.q)));
+    const form = $('form', root);
+    if (form) { form.onsubmit = (e) => { e.preventDefault(); const q = $('input', form).value.trim(); if (q) ask(q); }; if (!c.busy) $('input', form).focus(); }
+    if (c.open && afterReply) afterReply(c, $('.cp-extra', root));
   };
   const ask = async (q) => {
-    const c = state.copilot;
     if (c.busy) return;
     c.history.push({ role: 'user', content: q }); c.busy = true; draw();
     try {
-      const r = await POST('/sme/copilot', { messages: c.history });
+      const r = await POST(endpoint, { messages: c.history });
       c.history.push({ role: 'assistant', content: r.reply });
+      c.lastGeneratedBy = r.generatedBy;
     } catch (e) { c.history.push({ role: 'assistant', content: `Sorry – ${e.message}` }); }
     c.busy = false; draw();
   };
   draw();
+}
+
+function mountCopilot() {
+  chatWidget({
+    key: 'copilot', host: $('.shell'), fab: 'Ask Copilot', title: 'Raseed Copilot', subtitle: 'Answers from your own data. Indicative only; banks decide.',
+    intro: 'Ask about your offers, applications, invoices or how to improve your grade. You can write in English or Arabic.',
+    suggestions: ['What is the most I can borrow right now?', 'Why is my limit lower than I asked for?', 'What should I do to improve my grade?', 'Which of my invoices can I finance?'],
+    endpoint: '/sme/copilot',
+  });
+}
+
+/** Sales agent on the public login page, with a booking form when AI is offline. */
+function mountSales() {
+  chatWidget({
+    key: 'sales', host: $('#app'), fab: 'Talk to sales', title: 'Raseed sales', subtitle: 'Ask about Raseed or book a meeting with our team.',
+    intro: 'Hello! I can explain how Raseed works for anchor companies, suppliers and banks, and book a 30-minute meeting with our team.',
+    suggestions: ['How does supplier finance work for my suppliers?', 'We are a bank – how do we integrate?', 'Book a demo meeting'],
+    endpoint: '/sales/chat',
+    afterReply: (c, box) => {
+      if (c.lastGeneratedBy !== 'none' || c.busy) return;
+      box.innerHTML = '<div class="spinner"></div>';
+      GET('/sales/slots').then((slots) => {
+        box.innerHTML = `<form class="cp-book"><b>Book a meeting</b>
+          <input name="name" placeholder="Your name" required><input name="company" placeholder="Company" required>
+          <select name="segment"><option value="ANCHOR">Anchor corporate</option><option value="SUPPLIER">Supplier / distributor</option><option value="BANK">Bank</option><option value="SME">SME</option><option value="OTHER">Other</option></select>
+          <input name="email" type="email" placeholder="Work email" required>
+          <select name="slot">${slots.map((x) => `<option value="${esc(x.slot)}">${esc(x.label)}</option>`).join('')}</select>
+          <button class="btn sm accent">Book</button></form>`;
+        $('form', box).onsubmit = async (e) => {
+          e.preventDefault();
+          try { const r = await POST('/sales/book', Object.fromEntries(new FormData(e.target))); c.history.push({ role: 'assistant', content: `Booked: **${r.label}**. Our team will send an invitation to your email.` }); c.lastGeneratedBy = 'booked'; box.innerHTML = ''; toast('Meeting booked'); $('.cp-log').insertAdjacentHTML('beforeend', `<div class="cp-msg assistant"><p>Booked: <b>${esc(r.label)}</b>. Our team will send an invitation to your email.</p></div>`); }
+          catch (err) { toast(err.message, true); }
+        };
+      }).catch(() => { box.innerHTML = ''; });
+    },
+  });
 }
 
 // ============================================================ login / register
@@ -268,6 +302,7 @@ function viewLogin() {
   };
   form.onsubmit = (e) => { e.preventDefault(); const f = new FormData(form); go(f.get('email'), f.get('password')); };
   $$('.demo-users button').forEach((b) => (b.onclick = () => go(b.dataset.email, 'demo1234')));
+  mountSales();
 }
 
 function viewRegister() {
@@ -408,9 +443,18 @@ async function viewSmeApply() {
       const list = invoices.filter((i) => ['OPEN', 'CONFIRMED'].includes(i.status) && (p.code !== 'REVERSE_FACTORING' || (i.confirmed_by_buyer && ps.some((x) => x.anchor_company_id === i.buyer_company_id))));
       h += `<div class="f"><span style="display:block;font-size:12.5px;font-weight:600;color:var(--ink-2);margin-bottom:5px">Invoices to finance</span>${list.map((i) => `<label class="check"><input type="checkbox" name="inv" value="${i.id}"><span><b>${esc(i.invoice_no)}</b> · ${esc(i.buyer_name)} ${i.confirmed_by_buyer ? badge('CONFIRMED') : ''}<br><small>${omr(i.amount)} · due ${esc(i.due_date)} · buyer rating ${esc(i.buyer_rating)}</small></span></label>`).join('') || `<div class="alert amber">No eligible invoices. <a href="#/sme/invoices">Add invoices →</a></div>`}</div>`;
     }
-    if (p.requiresContract) h += `<label class="f"><span>Contract / LPO value (OMR)</span><input name="contractValue" type="number" min="1" required></label>`;
+    if (p.requiresContract) h += `<label class="f"><span>Contract / LPO value (OMR) <button type="button" class="btn sm ghost" id="readlpo" style="margin-left:6px"><span class="ai-tag">AI</span> Read LPO</button></span><input name="contractValue" type="number" min="1" required></label>`;
     $('#dyn', v).innerHTML = h;
     $$('#dyn input, #dyn select', v).forEach((el) => el.addEventListener('change', () => { if (el.name === 'inv') syncInvoiceAmount(); quote(); }));
+    const rl = $('#readlpo', v);
+    if (rl) rl.onclick = async () => {
+      try {
+        const r = await pickAndRead('LPO_OR_CONTRACT');
+        const val = r.fields.contractValue ?? r.fields.totalAmount;
+        if (val) { f.contractValue.value = val; if (!f.purpose.value) f.purpose.value = `LPO ${r.fields.documentNumber || ''} from ${r.fields.issuerName || 'buyer'}`.trim(); quote(); }
+        toast(val ? `Read LPO: ${omr(val)}${r.warnings.length ? ' – ' + r.warnings[0] : ''}` : 'No contract value found – enter it manually', !val);
+      } catch (e) { toast(e.message, true); }
+    };
     $('#pinfo', v).innerHTML = `<h3>${esc(p.name)}</h3><p class="muted">${esc(p.description)}</p><dl class="dl">
       <dt>Amount</dt><dd>${omr(bp.minAmount)} – ${omr(bp.maxAmount)}</dd><dt>Tenor</dt><dd>${bp.minTenor}–${bp.maxTenor} months</dd>
       <dt>Processing fee</dt><dd>${bp.processingFeePct}%</dd><dt>Data required</dt><dd>${p.requiredData.map((d) => esc(d.replace('_', ' ').toLowerCase())).join(', ')}</dd></dl>`;
@@ -522,28 +566,66 @@ async function viewSmeApplication(id) {
   on('#resubmit', async () => { try { await POST(`/applications/${a.id}/submit`); toast('Resubmitted'); render(); } catch (e) { toast(e.message, true); } });
 }
 
+function readFile(file) {
+  return new Promise((resolve, reject) => {
+    if (file.size > 8 * 1024 * 1024) return reject(new Error('File is larger than 8 MB'));
+    const r = new FileReader();
+    r.onload = () => resolve({ mediaType: file.type, dataBase64: String(r.result).split(',')[1] });
+    r.onerror = () => reject(new Error('Could not read the file'));
+    r.readAsDataURL(file);
+  });
+}
+/** Opens a file picker, sends the document to the AI reader and returns {fields, warnings}. */
+function pickAndRead(expected) {
+  return new Promise((resolve, reject) => {
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = 'application/pdf,image/png,image/jpeg,image/webp';
+    input.onchange = async () => {
+      if (!input.files[0]) return;
+      try { toast('Reading document…'); resolve(await POST('/sme/documents/extract', { ...(await readFile(input.files[0])), expected })); }
+      catch (e) { reject(e); }
+    };
+    input.click();
+  });
+}
+const FAWTARA = { CLEARED: ['Fawtara verified', 'b-green'], MISMATCH: ['Fawtara mismatch', 'b-red'], NOT_FOUND: ['No e-invoice', 'b-amber'], INVALID: ['Invalid UUID', 'b-red'] };
+
 async function viewSmeInvoices() {
   const invs = await GET('/sme/invoices');
-  const v = shell(`<div class="page-head"><div><h1>Invoices</h1><p>Invoices you can finance. Anchor-confirmed invoices qualify for supplier finance at lower rates.</p></div><button class="btn accent" id="add">Add invoice</button></div>
+  const v = shell(`<div class="page-head"><div><h1>Invoices</h1><p>Invoices you can finance. Fawtara-verified and anchor-confirmed invoices get better advance rates.</p></div>
+    <div class="row"><button class="btn ghost" id="read"><span class="ai-tag">AI</span> Read an invoice</button><button class="btn accent" id="add">Add invoice</button></div></div>
     <div class="card" id="t"></div>`);
   $('#t', v).innerHTML = table([
     { h: 'Invoice no.', v: (i) => `<b>${esc(i.invoice_no)}</b>` },
     { h: 'Buyer', v: (i) => `${esc(i.buyer_name)}<br><small>rating ${esc(i.buyer_rating)}</small>` },
-    { h: 'Issued', v: (i) => esc(i.issue_date) }, { h: 'Due', v: (i) => esc(i.due_date) },
+    { h: 'Due', v: (i) => esc(i.due_date) },
     { h: 'Amount', num: true, v: (i) => omr(i.amount) },
     { h: 'Source', v: (i) => i.source === 'ANCHOR' ? '<span class="badge b-blue">Anchor upload</span>' : '<span class="badge">Self-uploaded</span>' },
+    { h: 'E-invoice', v: (i) => i.fawtara_status ? `<span class="badge ${FAWTARA[i.fawtara_status][1]}">${FAWTARA[i.fawtara_status][0]}</span>` : `<button class="btn sm ghost" data-verify="${i.id}">Verify with Fawtara</button>` },
     { h: 'Status', v: (i) => `${badge(i.status)}${i.registry && !i.registry.sameInvoice && ['PENDING', 'FINANCED'].includes(i.registry.status) ? ' <span class="badge b-red">Duplicate in registry</span>' : ''}` },
   ], invs, { emptyMsg: 'No invoices yet' });
-  $('#add', v).onclick = () => modal({
-    title: 'Add invoice', submitLabel: 'Save invoice',
-    body: `<label class="f"><span>Buyer name</span><input name="buyerName" required></label>
-      <div class="grid g2"><label class="f"><span>Buyer CR (optional)</span><input name="buyerCr" pattern="\\d{7}"></label>
+  $$('[data-verify]', v).forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    try { const r = await POST(`/sme/invoices/${b.dataset.verify}/fawtara`); toast(r.result.message, r.result.status !== 'CLEARED'); render(); }
+    catch (e) { toast(e.message, true); b.disabled = false; }
+  }));
+  const openForm = (f = {}, warnings = []) => modal({
+    title: f.documentNumber ? 'Check the invoice details' : 'Add invoice', submitLabel: 'Save invoice',
+    body: `${f.documentNumber ? `<div class="alert blue"><span class="ai-tag">AI</span> Read from your document${f.confidence ? ` (confidence: ${esc(f.confidence.toLowerCase())})` : ''}. Check every field before saving.</div>` : ''}
+      ${warnings.map((w) => `<div class="alert amber">${esc(w)}</div>`).join('')}
+      <label class="f"><span>Buyer name</span><input name="buyerName" required value="${esc(f.counterpartyName || '')}"></label>
+      <div class="grid g2"><label class="f"><span>Buyer CR (optional)</span><input name="buyerCr" pattern="\\d{7}" value="${esc(/^\d{7}$/.test(f.counterpartyCr || '') ? f.counterpartyCr : '')}"></label>
       <label class="f"><span>Buyer type</span><select name="buyerRating"><option value="GOV">Government entity</option><option value="A">Large corporate (A)</option><option value="B" selected>Corporate (B)</option><option value="C">SME (C)</option><option value="D">Other (D)</option></select></label></div>
-      <div class="grid g2"><label class="f"><span>Invoice number</span><input name="invoiceNo" required></label><label class="f"><span>Amount (OMR)</span><input name="amount" type="number" step="0.001" min="1" required></label></div>
-      <div class="grid g2"><label class="f"><span>Issue date</span><input name="issueDate" type="date" required></label><label class="f"><span>Due date</span><input name="dueDate" type="date" required></label></div>
+      <div class="grid g2"><label class="f"><span>Invoice number</span><input name="invoiceNo" required value="${esc(f.documentNumber || '')}"></label><label class="f"><span>Amount (OMR)</span><input name="amount" type="number" step="0.001" min="1" required value="${f.totalAmount ?? ''}"></label></div>
+      <div class="grid g2"><label class="f"><span>Issue date</span><input name="issueDate" type="date" required value="${esc(f.issueDate || '')}"></label><label class="f"><span>Due date</span><input name="dueDate" type="date" required value="${esc(f.dueDate || '')}"></label></div>
+      <label class="f"><span>Fawtara e-invoice UUID (optional)</span><input name="einvoiceUuid" placeholder="8-4-4-4-12 characters, printed by the QR code" value="${esc(f.einvoiceUuid || '')}"></label>
       <p class="hint">Every invoice is fingerprinted in the platform-wide invoice registry to prevent it being financed twice.</p>`,
     onSubmit: async (fd) => { await POST('/sme/invoices', Object.fromEntries(fd)); toast('Invoice added'); render(); },
   });
+  $('#add', v).onclick = () => openForm();
+  $('#read', v).onclick = async () => {
+    try { const r = await pickAndRead('INVOICE'); openForm(r.fields, r.warnings); } catch (e) { toast(e.message, true); }
+  };
 }
 
 async function viewSmeData() {
@@ -597,11 +679,18 @@ function sourceDetail(type, d) {
 }
 
 async function facilitiesView(path, title, sub) {
-  const facs = await GET(path);
-  const v = shell(`<div class="page-head"><div><h1>${esc(title)}</h1><p>${esc(sub)}</p></div></div><div class="card" id="t"></div>`);
   const isBank = !!state.me.bank;
+  const [facs, lms] = await Promise.all([GET(path), isBank ? GET('/bank/lms') : Promise.resolve(null)]);
+  const lr = lms && lms.lastResult;
+  const v = shell(`<div class="page-head"><div><h1>${esc(title)}</h1><p>${esc(sub)}</p></div></div>
+    ${lms ? `<div class="card" style="margin-bottom:16px"><div class="card-head"><div><h2>Loan management system</h2><small>${lms.mode === 'live' ? `Live · ${esc(lms.baseUrl)}` : 'Sandbox LMS (simulated core banking)'} · last sync ${lms.lastSyncAt ? dt(lms.lastSyncAt) : 'never'}</small></div><button class="btn" id="lmssync">Sync with LMS</button></div>
+      <p class="muted" style="margin:0">Books new facilities in the bank's LMS and pulls repayments back, so arrears show here the day they happen.${lr ? ` Last run: ${lr.facilitiesBooked} booked, ${lr.repaymentsApplied} repayments (${omr(lr.amountApplied, 3)}) applied, ${lr.overdue.length} overdue.` : ''}</p>
+      ${lr && lr.overdue.length ? `<div class="alert red" style="margin:10px 0 0">Overdue: ${lr.overdue.map((o) => `${esc(o.ref)} (${esc(o.company)}, ${o.dpd} DPD)`).join(' · ')}</div>` : ''}</div>` : ''}
+    <div class="card" id="t"></div>`);
+  const sb = $('#lmssync', v);
+  if (sb) sb.onclick = async () => { sb.disabled = true; sb.textContent = 'Syncing…'; try { const r = await POST('/bank/lms/sync'); toast(`LMS sync: ${r.repaymentsApplied} repayments applied`); render(); } catch (e) { toast(e.message, true); sb.disabled = false; } };
   $('#t', v).innerHTML = table([
-    { h: 'Facility', v: (f) => `<b>${esc(f.ref)}</b><br><small>${esc(f.productName)}</small>` },
+    { h: 'Facility', v: (f) => `<b>${esc(f.ref)}</b><br><small>${esc(f.productName)}${f.lms_account_no ? ` · LMS ${esc(f.lms_account_no)}` : ''}</small>` },
     isBank ? { h: 'Customer', v: (f) => `${esc(f.companyName)}<br><small>CR ${esc(f.crNumber)}</small>` } : { h: 'Bank', v: (f) => esc(f.bankName) },
     { h: 'Principal', num: true, v: (f) => omr(f.principal) },
     { h: 'Rate', num: true, v: (f) => f.rate.toFixed(2) + '%' },
@@ -905,6 +994,76 @@ async function viewAudit() {
   ], rows);
 }
 
+// ============================================================ Anchor ERP sync
+const OUTCOME = { READY: ['Ready', 'b-green'], IMPORTED: ['Published', 'b-dark'], DUPLICATE: ['Already on Raseed', ''], SKIPPED: ['Skipped', 'b-amber'], NOT_ONBOARDED: ['Supplier not onboarded', 'b-amber'], UNKNOWN_SUPPLIER: ['Unknown supplier', 'b-red'], ERROR: ['Error', 'b-red'] };
+async function viewAnchorErp() {
+  const conns = await GET('/anchor/erp');
+  const sap = conns.find((c) => c.kind === 'SAP');
+  const st = (state.erp = state.erp || { preview: null, source: null, csvText: null });
+  const v = shell(`<div class="page-head"><div><h1>ERP sync</h1><p>Pull approved payables from your ERP and publish them to your suppliers for early payment. Nothing is published until you confirm.</p></div></div>
+    <div class="grid g2">
+      <div class="card"><div class="card-head"><h2>SAP S/4HANA</h2><span class="badge ${sap.live ? 'b-green' : 'b-blue'}">${sap.live ? 'Live' : 'Sandbox'}</span></div>
+        <p class="muted">Reads supplier invoices (A_SupplierInvoice) that are posted and not blocked for payment. Last sync: ${sap.lastSyncAt ? dt(sap.lastSyncAt) : 'never'}.</p>
+        <h4>SAP vendor codes → supplier CR numbers</h4><textarea id="smap" rows="4" class="mono">${esc(Object.entries(sap.supplierMap).map(([k, val]) => `${k}=${val}`).join('\n'))}</textarea>
+        <div class="row" style="margin-top:10px"><button class="btn ghost sm" id="savemap">Save mapping</button><button class="btn" id="sapprev">Preview from SAP</button></div></div>
+      <div class="card"><div class="card-head"><h2>Any ERP: CSV export</h2><span class="badge"><span class="ai-tag">AI</span> column mapping</span></div>
+        <p class="muted">Export open payables from Oracle, Odoo, Dynamics, Tally or Excel as CSV. Columns are matched automatically; unusual layouts are mapped by AI.</p>
+        <label class="f"><span>CSV file (up to 2 MB)</span><input type="file" id="csv" accept=".csv,text/csv"></label></div>
+    </div>
+    <div id="prev" style="margin-top:16px"></div>`);
+  const drawPreview = () => {
+    const p = st.preview;
+    if (!p) return;
+    const ready = p.rows.filter((r) => r.outcome === 'READY');
+    $('#prev', v).innerHTML = `<div class="card"><div class="card-head"><div><h2>${p.imported !== undefined ? 'Sync result' : 'Preview'} · ${esc(p.source)}</h2><small>${p.mapping ? `Columns mapped by ${esc(p.mappedBy)}: ${Object.entries(p.mapping).map(([k, c]) => `${esc(k)} ← "${esc(c)}"`).join(', ')}` : 'SAP OData'}</small></div>
+      ${ready.length ? `<button class="btn accent" id="publish">Publish ${ready.length} invoice(s) · ${omr(ready.reduce((a, r) => a + r.amount, 0))}</button>` : ''}</div>
+      ${p.missing && p.missing.length ? `<div class="alert red">Could not find columns for: ${p.missing.map(esc).join(', ')}. Check the export.</div>` : ''}
+      ${table([
+        { h: 'Supplier', v: (r) => `${esc(r.supplierName || r.supplierId || '—')}${r.supplierCr ? `<br><small>CR ${esc(r.supplierCr)}</small>` : ''}` },
+        { h: 'Invoice', v: (r) => `<b>${esc(r.invoiceNo)}</b>${r.erpRef ? `<br><small>${esc(r.erpRef)}</small>` : ''}` },
+        { h: 'Due', v: (r) => esc(r.dueDate || '—') },
+        { h: 'Amount', num: true, v: (r) => Number.isFinite(r.amount) ? omr(r.amount, 3) : '—' },
+        { h: 'Outcome', v: (r) => `<span class="badge ${OUTCOME[r.outcome][1]}">${OUTCOME[r.outcome][0]}</span><br><small>${esc(r.reason || '')}</small>` },
+      ], p.rows, { emptyMsg: 'No payables found' })}</div>`;
+    const pub = $('#publish', v);
+    if (pub) pub.onclick = () => modal({ title: 'Publish payables', body: `<p>Publish <b>${ready.length}</b> approved invoice(s) to your suppliers as confirmed by ${esc(state.me.company.name)}? Suppliers can then request early payment from the programme bank.</p>`, submitLabel: 'Publish', onSubmit: async () => {
+      const r = await POST('/anchor/erp/import', { source: st.source, csvText: st.csvText, mapping: st.preview.mapping || undefined });
+      st.preview = { ...r, mapping: st.preview.mapping, mappedBy: st.preview.mappedBy }; toast(`${r.imported} invoice(s) published`); drawPreview();
+    } });
+  };
+  const preview = async (source, csvText) => {
+    $('#prev', v).innerHTML = '<div class="card"><div class="spinner"></div></div>';
+    try { st.source = source; st.csvText = csvText || null; st.preview = await POST('/anchor/erp/preview', { source, csvText }); drawPreview(); }
+    catch (e) { $('#prev', v).innerHTML = ''; toast(e.message, true); }
+  };
+  $('#sapprev', v).onclick = () => preview('SAP');
+  $('#savemap', v).onclick = async () => {
+    const map = Object.fromEntries($('#smap', v).value.split('\n').map((l) => l.split('=').map((x) => x.trim())).filter((x) => x.length === 2 && x[0]));
+    try { await PUT('/anchor/erp/supplier-map', { source: 'SAP', supplierMap: map }); toast('Mapping saved'); } catch (e) { toast(e.message, true); }
+  };
+  $('#csv', v).onchange = (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    if (file.size > 2 * 1024 * 1024) return toast('CSV is larger than 2 MB', true);
+    const r = new FileReader(); r.onload = () => preview('CSV', String(r.result)); r.readAsText(file);
+  };
+  drawPreview();
+}
+
+// ============================================================ Admin: sales leads
+async function viewLeads() {
+  const rows = await GET('/admin/leads');
+  const v = shell(`<div class="page-head"><div><h1>Sales leads</h1><p>Prospects captured by the sales agent and the booking form, with their meetings (Muscat time).</p></div></div><div class="card" id="t"></div>`);
+  $('#t', v).innerHTML = table([
+    { h: 'Captured', v: (r) => dt(r.created_at) },
+    { h: 'Prospect', v: (r) => `<b>${esc(r.name)}</b>${r.role ? `, ${esc(r.role)}` : ''}<br><small>${esc(r.company || '—')}</small>` },
+    { h: 'Segment', v: (r) => `<span class="badge">${esc(r.segment || '—')}</span>` },
+    { h: 'Contact', v: (r) => `${esc(r.email || '')}${r.phone ? `<br>${esc(r.phone)}` : ''}` },
+    { h: 'Meeting', v: (r) => r.starts_at ? `<b>${esc(r.starts_at.replace('T', ' '))}</b><br><small>${esc(r.topic || '')}</small>` : '—' },
+    { h: 'Channel', v: (r) => esc(r.channel) },
+    { h: 'Notes', v: (r) => `<small>${esc(r.notes || '')}</small>` },
+  ], rows, { emptyMsg: 'No leads yet' });
+}
+
 // ============================================================ router
 const ROUTES = [
   [/^#\/login$/, viewLogin, null],
@@ -927,11 +1086,13 @@ const ROUTES = [
   [/^#\/bank\/config$/, viewBankConfig, ['BANK_ADMIN']],
   [/^#\/anchor$/, () => viewAnchor('overview'), ['ANCHOR']],
   [/^#\/anchor\/invoices$/, () => viewAnchor('invoices'), ['ANCHOR']],
+  [/^#\/anchor\/erp$/, viewAnchorErp, ['ANCHOR']],
   [/^#\/admin$/, viewAdmin, ['PLATFORM_ADMIN']],
   [/^#\/admin\/pipeline$/, viewPipeline, ['PLATFORM_ADMIN']],
   [/^#\/admin\/applications\/(\d+)$/, viewReview, ['PLATFORM_ADMIN']],
   [/^#\/admin\/registry$/, viewRegistry, ['PLATFORM_ADMIN']],
   [/^#\/admin\/audit$/, viewAudit, ['PLATFORM_ADMIN']],
+  [/^#\/admin\/leads$/, viewLeads, ['PLATFORM_ADMIN']],
 ];
 
 async function render() {

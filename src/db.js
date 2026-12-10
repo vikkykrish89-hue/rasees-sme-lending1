@@ -189,8 +189,49 @@ function open(file) {
 
 /** Additive migrations for databases created by earlier versions. */
 function migrate() {
-  const cols = db.prepare('PRAGMA table_info(applications)').all().map((c) => c.name);
-  if (!cols.includes('ai_memo')) db.exec('ALTER TABLE applications ADD COLUMN ai_memo TEXT');
+  const has = (table, col) => db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col);
+  const add = (table, col, type) => { if (!has(table, col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`); };
+  add('applications', 'ai_memo', 'TEXT');
+  add('invoices', 'einvoice_uuid', 'TEXT');
+  add('invoices', 'fawtara_status', 'TEXT');
+  add('invoices', 'fawtara_checked_at', 'TEXT');
+  add('invoices', 'erp_ref', 'TEXT');
+  add('facilities', 'lms_account_no', 'TEXT');
+  add('facilities', 'lms_synced_at', 'TEXT');
+  db.exec(`
+CREATE TABLE IF NOT EXISTS connectors (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_type TEXT NOT NULL CHECK (owner_type IN ('company','bank')),
+  owner_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  config TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'ACTIVE',
+  last_sync_at TEXT,
+  last_result TEXT,
+  UNIQUE (owner_type, owner_id, kind)
+);
+CREATE TABLE IF NOT EXISTS leads (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  company TEXT,
+  role TEXT,
+  segment TEXT,
+  email TEXT,
+  phone TEXT,
+  notes TEXT,
+  channel TEXT NOT NULL DEFAULT 'CHAT',
+  status TEXT NOT NULL DEFAULT 'NEW',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS meetings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  lead_id INTEGER NOT NULL REFERENCES leads(id),
+  starts_at TEXT NOT NULL UNIQUE,
+  duration_min INTEGER NOT NULL DEFAULT 30,
+  topic TEXT,
+  status TEXT NOT NULL DEFAULT 'BOOKED',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);`);
 }
 
 function conn() {

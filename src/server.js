@@ -7,6 +7,8 @@ const api = require('./routes/api');
 function createApp() {
   const app = express();
   app.disable('x-powered-by');
+  app.use('/api/sme/documents', express.json({ limit: '12mb' }));
+  app.use('/api/anchor/erp', express.json({ limit: '3mb' }));
   app.use(express.json({ limit: '1mb' }));
   app.use((req, res, next) => {
     res.set('X-Content-Type-Options', 'nosniff');

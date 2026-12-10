@@ -234,3 +234,6 @@ ul.md li { margin-bottom: 3px; }
 .dots::after { content: '…'; animation: blink 1s steps(2) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 @media (max-width: 520px) { .cp-panel { right: 8px; bottom: 8px; width: calc(100vw - 16px); height: calc(100vh - 80px); } }
+
+.cp-book { display: grid; gap: 6px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: #fafbfc; }
+.cp-book input, .cp-book select { padding: 7px 9px; font-size: 13px; }

@@ -8,6 +8,9 @@ const { SECTORS, MODEL_VERSION } = require('../scoring/engine');
 const integrations = require('../services/integrations');
 const { offerLetterHtml } = require('../services/documents');
 const ai = require('../ai');
+const docs = require('../ai/documents');
+const sales = require('../ai/sales');
+const C = require('../services/connectors');
 const Anthropic = require('@anthropic-ai/sdk');
 
 const router = express.Router();
@@ -65,6 +68,47 @@ router.get('/banks', wrap(() => L.listBanks().map((b) => ({
   products: Object.entries(b.config.products).filter(([, p]) => p.enabled).map(([code, p]) => ({ code, name: BY_CODE[code].name, ...p })),
 }))));
 
+// ------------------------------------------------------------------ public: sales agent
+const hits = new Map();
+function rateLimit(max, windowMs) {
+  return (req, res, next) => {
+    const key = `${req.ip}|${req.path}`;
+    const now = Date.now();
+    const arr = (hits.get(key) || []).filter((t) => now - t < windowMs);
+    if (arr.length >= max) return res.status(429).json({ error: 'Too many requests – please wait a few minutes.' });
+    arr.push(now); hits.set(key, arr);
+    if (hits.size > 5000) hits.clear();
+    next();
+  };
+}
+const asyncRoute = (fn) => async (req, res, next) => {
+  try { res.json(await fn(req, res)); } catch (e) {
+    if (e instanceof Anthropic.APIError) {
+      console.error('AI error', e.status, e.message);
+      return next(Object.assign(new Error(e.status === 429 ? 'The AI service is busy. Please try again in a minute.' : 'The AI service is unavailable right now. Please try again later.'), { status: 503 }));
+    }
+    next(e);
+  }
+};
+function cleanHistory(raw) {
+  const history = (Array.isArray(raw) ? raw : []).slice(-20)
+    .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
+    .map((m) => ({ role: m.role, content: m.content.slice(0, 2000) }));
+  while (history.length && history[0].role !== 'user') history.shift();
+  if (!history.length || history[history.length - 1].role !== 'user') throw L.bad('Send a message');
+  return history;
+}
+router.get('/sales/slots', rateLimit(60, 600000), wrap((req) => sales.freeSlots({ fromDate: req.query.from, limit: 12 })));
+router.post('/sales/book', rateLimit(5, 600000), wrap((req) => {
+  const b = req.body || {};
+  return sales.bookMeeting({ name: b.name, company: b.company, role: b.role, segment: ['ANCHOR', 'SUPPLIER', 'DISTRIBUTOR', 'BANK', 'SME', 'OTHER'].includes(b.segment) ? b.segment : 'OTHER', email: b.email, phone: b.phone, slot: b.slot, topic: b.topic, channel: 'FORM' });
+}));
+router.post('/sales/chat', rateLimit(30, 600000), asyncRoute(async (req) => {
+  const history = cleanHistory((req.body || {}).messages);
+  const out = await sales.salesReply({ history, channel: 'CHAT' });
+  return { reply: out.reply, toolsUsed: out.toolsUsed, generatedBy: out.generatedBy };
+}));
+
 // ------------------------------------------------------------------ authenticated
 router.use(authenticate);
 
@@ -86,6 +130,14 @@ router.post('/sme/sources/:type/connect', sme, wrap((req) => {
 router.get('/sme/eligibility', sme, wrap((req) => L.eligibility(req.user.company_id)));
 router.get('/sme/invoices', sme, wrap((req) => L.listInvoices('supplier_company_id = ?', req.user.company_id)));
 router.post('/sme/invoices', sme, wrap((req) => L.createInvoice(req.user, { ...req.body, supplierCompanyId: req.user.company_id, source: 'SME', confirmed: false })));
+router.post('/sme/invoices/:id/fawtara', sme, asyncRoute((req) => C.verifyFawtara(req.user, Number(req.params.id))));
+router.post('/sme/documents/extract', sme, rateLimit(20, 600000), asyncRoute(async (req) => {
+  const b = req.body || {};
+  const expected = ['INVOICE', 'LPO_OR_CONTRACT', 'CR_CERTIFICATE'].includes(b.expected) ? b.expected : null;
+  const out = await docs.extractDocument({ mediaType: b.mediaType, dataBase64: b.dataBase64, expected });
+  db.audit({ user: req.user, action: 'AI_DOCUMENT_READ', entity: 'company', entityId: req.user.company_id, details: { type: out.fields.documentType, confidence: out.fields.confidence } });
+  return out;
+}));
 router.get('/sme/programs', sme, wrap((req) => L.listPrograms({ memberId: req.user.company_id })));
 router.get('/sme/facilities', sme, wrap((req) => L.listFacilities({ companyId: req.user.company_id })));
 router.post('/sme/quote', sme, wrap((req) => {
@@ -147,7 +199,10 @@ router.post('/applications/:id/accept', sme, wrap((req) => smeSafe(L.acceptOffer
 router.post('/applications/:id/withdraw', sme, wrap((req) => smeSafe(L.withdraw(req.user, Number(req.params.id)))));
 router.post('/applications/:id/decision', requireRole('BANK_OFFICER', 'BANK_ADMIN'), wrap((req) => L.decide(req.user, Number(req.params.id), req.body || {})));
 router.post('/applications/:id/rescore', requireRole('BANK_OFFICER', 'BANK_ADMIN', 'PLATFORM_ADMIN'), wrap((req) => L.rescore(req.user, Number(req.params.id))));
-router.post('/applications/:id/disburse', requireRole('BANK_OFFICER', 'BANK_ADMIN'), wrap((req) => L.disburse(req.user, Number(req.params.id))));
+router.post('/applications/:id/disburse', requireRole('BANK_OFFICER', 'BANK_ADMIN'), asyncRoute(async (req) => {
+  const f = L.disburse(req.user, Number(req.params.id));
+  try { return await C.bookInLms(req.user, f.id); } catch (e) { console.error('LMS booking failed', e.message); return { ...f, lmsError: 'Disbursed, but booking in the bank LMS failed – it will be retried at the next LMS sync.' }; }
+}));
 
 // ---------- AI agents
 const aiWrap = (fn) => async (req, res, next) => {
@@ -298,7 +353,29 @@ router.post('/anchor/invoices/:id/confirm', anchor, wrap((req) => {
   return L.getInvoice(inv.id);
 }));
 
+// ---------- bank LMS integration
+router.get('/bank/lms', bankRole, wrap((req) => {
+  const bank = L.getBank(req.user.bank_id);
+  const cfg = (bank.config.integrations && bank.config.integrations.lms) || {};
+  const conn = C.getConnector('bank', bank.id, 'LMS');
+  return { mode: cfg.mode === 'live' ? 'live' : 'sandbox', baseUrl: cfg.baseUrl || null, lastSyncAt: conn && conn.last_sync_at, lastResult: conn && conn.last_result };
+}));
+router.post('/bank/lms/sync', bankRole, asyncRoute((req) => C.syncLms(req.user, req.user.bank_id)));
+
+// ---------- anchor ERP integration
+router.get('/anchor/erp', requireRole('ANCHOR'), wrap((req) => ['SAP', 'CSV'].map((kind) => {
+  const c = C.getConnector('company', req.user.company_id, kind);
+  return { kind, configured: !!c, live: kind === 'SAP' && !!(c && c.config.baseUrl && c.config.username && process.env[`SAP_PASSWORD_${c.id}`]), baseUrl: c && c.config.baseUrl ? c.config.baseUrl : null, supplierMap: c ? c.config.supplierMap || {} : {}, lastSyncAt: c && c.last_sync_at, lastResult: c && c.last_result };
+})));
+router.post('/anchor/erp/preview', requireRole('ANCHOR'), asyncRoute((req) => C.erpPreview(req.user, req.body || {})));
+router.post('/anchor/erp/import', requireRole('ANCHOR'), asyncRoute((req) => C.erpImport(req.user, req.body || {})));
+router.put('/anchor/erp/supplier-map', requireRole('ANCHOR'), wrap((req) => {
+  const c = C.setSupplierMap(req.user, (req.body || {}).source, (req.body || {}).supplierMap);
+  return { kind: c.kind, supplierMap: c.config.supplierMap };
+}));
+
 // ---------- platform admin
+router.get('/admin/leads', requireRole('PLATFORM_ADMIN'), wrap(() => db.all(`SELECT l.*, m.starts_at, m.topic, m.status AS meeting_status FROM leads l LEFT JOIN meetings m ON m.lead_id = l.id ORDER BY l.id DESC LIMIT 300`)));
 const admin = requireRole('PLATFORM_ADMIN');
 router.get('/admin/overview', admin, wrap(() => ({
   banks: L.listBanks().map((b) => ({ id: b.id, name: b.name, color: b.color, isIslamic: !!b.is_islamic, baseRate: b.base_rate, ...L.bankDashboard(b.id).totals })),

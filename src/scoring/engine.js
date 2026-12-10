@@ -250,10 +250,13 @@ function computeLimit(ctx) {
   switch (product.code) {
     case 'INVOICE_FIN': {
       const cap = turnover * 0.25 * gf;
-      const eligible = sum(invoices.map((i) => i.amount * (ADVANCE_RATE[i.buyer_rating] ?? 0.7)));
+      // A Fawtara-cleared e-invoice is verified evidence: +5 points of advance, capped at 95%.
+      const adv = (i) => Math.min(0.95, (ADVANCE_RATE[i.buyer_rating] ?? 0.7) + (i.fawtara_status === 'CLEARED' ? 0.05 : 0));
+      const eligible = sum(invoices.map((i) => i.amount * adv(i)));
+      const cleared = invoices.filter((i) => i.fawtara_status === 'CLEARED').length;
       limit = invoices.length ? Math.min(eligible, cap) : cap;
       basis = invoices.length
-        ? `Advance on ${invoices.length} invoice(s) (${omr(eligible)}), capped at 25% of turnover × grade factor ${gf}`
+        ? `Advance on ${invoices.length} invoice(s) (${omr(eligible)}${cleared ? `, ${cleared} Fawtara-verified` : ''}), capped at 25% of turnover × grade factor ${gf}`
         : `25% of annual turnover (${omr(turnover)}) × grade factor ${gf}`;
       break;
     }

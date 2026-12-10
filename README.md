@@ -10,7 +10,7 @@ Raseed is a white-label SME loan origination, risk-scoring and supply-chain fina
 npm install
 npm run seed      # creates data/raseed.db with demo banks, SMEs, anchors and a live pipeline
 npm start         # http://localhost:3000
-npm test          # 21 unit, API and AI tests
+npm test          # 27 unit, API, AI and integration tests
 ```
 
 Requires Node.js ≥ 22.13 (uses the built-in `node:sqlite`). Its only runtime dependency is Express.
@@ -104,6 +104,18 @@ Safeguards:
 
 **Before production:** agree with partner banks and the CBO on sending SME financial data to an external AI provider. That means data residency, retention and consent wording.
 
+## Integration agents
+
+| Agent | Who uses it | What it does | Live setup |
+|---|---|---|---|
+| **Document reader** (AI) | SMEs: Invoices → "Read an invoice"; Apply → "Read LPO" | Reads a photo or PDF of an invoice, LPO/contract or CR certificate (English or Arabic) and pre-fills the form. The user checks every field before saving; nothing is saved from an extraction on its own. | `ANTHROPIC_API_KEY` |
+| **Anchor ERP sync** | Anchors: ERP sync page | Pulls approved, unpaid supplier invoices from SAP S/4HANA (OData `API_SUPPLIERINVOICE_PROCESS_SRV`) or any ERP's CSV export. Each one is classified as Ready, Duplicate, Blocked, Unknown or Not-onboarded supplier, and the anchor confirms before publishing. Unusual CSV layouts are mapped by AI. | Connector `baseUrl` + `username`, and `SAP_PASSWORD_<connectorId>`. Confirm field names and vendor-code mapping with the anchor's SAP team. |
+| **Fawtara e-invoice check** | SMEs: Invoices → "Verify with Fawtara" | Confirms an invoice was cleared through Oman's e-invoicing system with matching seller, number and amount. Catches fake or inflated invoices. A cleared invoice gets +5 points of advance rate. | `FAWTARA_MODE=live`, `FAWTARA_BASE_URL`, `FAWTARA_TOKEN`. The endpoint shape is a placeholder until the Tax Authority's API spec and credentials are obtained. |
+| **Bank LMS sync** | Bank officers: Facilities → "Sync with LMS" | Books disbursed facilities in the bank's loan management system and pulls repayments back, so DPD and arrears are current. | Bank config `integrations.lms = { mode: 'live', baseUrl }`, plus `LMS_TOKEN_<BANK_ID>`. A per-bank adapter maps Temenos, Finastra or FLEXCUBE to the neutral REST contract in `src/integrations/lms.js`. |
+| **Sales agent** (AI) | Prospects on the public sign-in page; admin: Sales leads | Answers questions from anchors, suppliers and banks, qualifies them and books 30-minute meetings (Sunday–Thursday, Muscat time) after reading the details back. With AI off, it offers a booking form instead. | `ANTHROPIC_API_KEY`. Phone calls: connect a telephony provider (e.g. Twilio, Unifonic) whose speech-to-text sends caller turns to the same agent with channel `VOICE`. Not wired yet. |
+
+All integrations run in **sandbox mode** by default, with realistic simulated data, so the whole flow can be demonstrated before any bank, anchor or the Tax Authority grants access.
+
 ## Architecture
 
 ```
@@ -114,7 +126,8 @@ src/services/
   lending.js       Applications, decisions, offers, registry, facilities, eligibility, dashboards
   integrations.js  Mock connectors (swap for real adapters)
   documents.js     Offer letter generation
-src/ai/index.js    AI agents: credit memo + SME Copilot (Claude)
+src/ai/            AI agents: credit memo, SME Copilot, document reader, ERP column mapper, sales agent
+src/integrations/  Fawtara, anchor ERP (SAP/CSV), bank LMS adapters (sandbox + live)
 src/scoring/
   engine.js        Risk scorecard, limits, pricing, flags
   products.js      Product catalogue + default bank configuration

@@ -220,4 +220,4 @@ async function copilotReply({ history, ctx }) {
   return { reply: textOf(final) || 'Sorry, I could not produce an answer. Please try rephrasing.', generatedBy: 'ai', model: final.model, toolsUsed: [...new Set(toolsUsed)] };
 }
 
-module.exports = { isEnabled, setClient, draftCreditMemo, copilotReply, templateMemo, MODEL };
+module.exports = { isEnabled, setClient, getClient, guardStop, textOf, draftCreditMemo, copilotReply, templateMemo, MODEL };

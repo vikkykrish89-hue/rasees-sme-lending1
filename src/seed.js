@@ -6,6 +6,7 @@ const db = require('./db');
 const auth = require('./auth');
 const L = require('./services/lending');
 const { defaultBankConfig } = require('./scoring/products');
+const { sandboxUuid } = require('./integrations/fawtara');
 
 const DEMO_PASSWORD = 'demo1234';
 
@@ -93,11 +94,13 @@ function seed() {
 
   // ---------------- invoices
   const smeUser = (key) => Object.values(U).find((x) => x.company_id === C[key].id);
+  // opts.einvoice: the invoice was issued through Fawtara, so it carries a (sandbox) e-invoice UUID.
   const inv = (key, buyerName, buyerCr, rating, no, amount, issue, due, opts = {}) =>
-    L.createInvoice(opts.user || smeUser(key), { supplierCompanyId: C[key].id, buyerName, buyerCr, buyerRating: rating, invoiceNo: no, amount, issueDate: addDays(issue), dueDate: addDays(due), source: opts.source || 'SME', confirmed: !!opts.confirmed });
-  const w1 = inv('alwadi', 'Ministry of Health', null, 'GOV', 'AW-2026-1187', 28500, -20, 70);
+    L.createInvoice(opts.user || smeUser(key), { supplierCompanyId: C[key].id, buyerName, buyerCr, buyerRating: rating, invoiceNo: no, amount, issueDate: addDays(issue), dueDate: addDays(due), source: opts.source || 'SME', confirmed: !!opts.confirmed,
+      einvoiceUuid: opts.einvoice || opts.source === 'ANCHOR' ? sandboxUuid(C[key].cr_number, no, amount) : null });
+  const w1 = inv('alwadi', 'Ministry of Health', null, 'GOV', 'AW-2026-1187', 28500, -20, 70, { einvoice: true });
   const w2 = inv('alwadi', 'Oman Gulf Logistics SAOG', null, 'A', 'AW-2026-1192', 21250, -12, 48);
-  inv('alwadi', 'Muscat Municipality', null, 'GOV', 'AW-2026-1203', 46800, -5, 85);
+  inv('alwadi', 'Muscat Municipality', null, 'GOV', 'AW-2026-1203', 46800, -5, 85, { einvoice: true });
   const anchorUser = U['treasury@majanpetro.om'];
   const s1 = inv('sohar', C.majan.name, C.majan.cr_number, 'A', 'MPC-PO-77810', 64000, -30, 60, { user: anchorUser, source: 'ANCHOR', confirmed: true });
   const s2 = inv('sohar', C.majan.name, C.majan.cr_number, 'A', 'MPC-PO-77911', 38500, -18, 72, { user: anchorUser, source: 'ANCHOR', confirmed: true });
@@ -107,6 +110,17 @@ function seed() {
   const n1 = inv('nizwa', 'Barka Builders', null, 'C', 'NBC-118', 33000, -40, 50);
   inv('nizwa', 'Ministry of Transport', null, 'GOV', 'NBC-121', 41000, -15, 75);
 
+  // ---------------- anchor ERP connector (SAP S/4HANA, sandbox) – SAP vendor codes mapped to CR numbers
+  db.run('INSERT INTO connectors (owner_type, owner_id, kind, config) VALUES (?,?,?,?)', 'company', String(C.majan.id), 'SAP',
+    JSON.stringify({ system: 'SAP S/4HANA (sandbox)', supplierMap: { '100234': C.sohar.cr_number, '100877': C.alwadi.cr_number } }));
+
+  // ---------------- sales pipeline (from the website sales agent)
+  const lead = (name, company, role, segment, email, notes, status = 'NEW') => db.run('INSERT INTO leads (name, company, role, segment, email, notes, channel, status) VALUES (?,?,?,?,?,?,?,?)', name, company, role, segment, email, notes, 'CHAT', status).lastInsertRowid;
+  const l1 = lead('Saif Al Maskari', 'Duqm Steel Fabrication SAOC', 'CFO', 'ANCHOR', 'cfo@duqmsteel.example', 'About 140 suppliers, 60–90 day terms; interested in supplier finance.', 'MEETING_BOOKED');
+  lead('Laila Al Abri', 'Muscat Office Supplies', 'Owner', 'SUPPLIER', 'laila@mos.example', 'Supplies two ministries; wants invoice finance.');
+  const slot = require('./ai/sales').freeSlots({ limit: 3 })[2];
+  if (slot) db.run('INSERT INTO meetings (lead_id, starts_at, topic) VALUES (?,?,?)', l1, slot.slot, 'Supplier finance programme for Duqm Steel suppliers');
+
   // ---------------- applications
   const sub = (key, body) => L.createApplication(smeUser(key), { ...body, submit: true });
 
@@ -114,7 +128,7 @@ function seed() {
   const a1 = sub('alwadi', { bankId: 'GHB', productCode: 'VAT_WC', amount: 150000, tenorMonths: 12, purpose: 'Working capital for Ramadan stock build-up', structure: 'CONVENTIONAL' });
   L.decide(ghbOfficer, a1.id, { action: 'APPROVE', comment: 'Strong VAT history and cash flow. Approved per model.' });
   L.acceptOffer(smeUser('alwadi'), a1.id);
-  const f1 = L.disburse(ghbOfficer, a1.id, { at: addDays(-152) });
+  const f1 = L.disburse(ghbOfficer, a1.id, { at: addDays(-165) });
   for (let i = 0; i < 4; i++) L.recordRepayment(ghbOfficer, f1.id, { amount: f1.schedule[i].total, paidAt: f1.schedule[i].dueDate, reference: `DD-${i + 1}` });
 
   // 2) Al Wadi – invoice financing at GHB: straight-through approved, awaiting customer acceptance
